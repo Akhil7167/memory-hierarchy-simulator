@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Memory Hierarchy Simulator</title>
+<style>
+:root{--bg:#f7f7f5;--card:#fff;--tx:#1d1d1b;--mu:#6b6b66;--bd:#dcdcd6;--c:#2563eb;--r:#16a34a;--d:#d97706;--bad:#dc2626;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#141413;--card:#1f1f1d;--tx:#eeeeea;--mu:#9a9a93;--bd:#37372f;--c:#60a5fa;--r:#4ade80;--d:#fbbf24;--bad:#f87171}}
+:root[data-theme="dark"]{--bg:#141413;--card:#1f1f1d;--tx:#eeeeea;--mu:#9a9a93;--bd:#37372f;--c:#60a5fa;--r:#4ade80;--d:#fbbf24;--bad:#f87171}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px system-ui,sans-serif;padding:14px;max-width:1000px;margin:auto}
+h1{font-size:20px;margin:0 0 2px}p.s{color:var(--mu);margin:0 0 12px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:12px;margin-bottom:12px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+input,select,button{font:inherit;padding:6px 9px;border-radius:7px;border:1px solid var(--bd);background:var(--card);color:var(--tx)}
+button{cursor:pointer}button.p{background:var(--c);color:#fff;border-color:var(--c)}
+input{width:90px}
+.st{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
+.st div{border:1px solid var(--bd);border-radius:8px;padding:8px}.st b{display:block;font-size:18px}.st span{color:var(--mu);font-size:12px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:12px}
+h2{font-size:14px;margin:0 0 8px}
+.sc{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:12px}td,th{border:1px solid var(--bd);padding:3px 6px;text-align:center}
+.hit{background:color-mix(in srgb,var(--r) 30%,transparent)}.fl{background:color-mix(in srgb,var(--c) 30%,transparent)}
+.g{display:grid;grid-template-columns:repeat(8,1fr);gap:4px}
+.g div{border:1px solid var(--bd);border-radius:5px;padding:4px 0;text-align:center;font-size:11px;min-height:24px}
+.g .u{background:color-mix(in srgb,var(--r) 22%,transparent)}.g .dd{outline:2px solid var(--d)}.g .fl{outline:2px solid var(--c)}
+#log{max-height:200px;overflow:auto;font:12px ui-monospace,monospace;line-height:1.6}#log div{border-bottom:1px dashed var(--bd);padding:4px 0}
+.lg{font-size:12px;color:var(--mu)}
+</style></head><body>
+<h1>Memory Hierarchy Simulator</h1>
+<p class="s">CPU → Cache (L1) → RAM (Main Memory) → Secondary Memory (Disk). Address space: 0–255 words, block = 4 words.</p>
+
+<div class="card"><div class="row">
+<label>Address <input id="ad" type="number" min="0" max="255" value="0"></label>
+<button class="p" onclick="doAcc(0)">Read</button><button onclick="doAcc(1)">Write</button>
+<label>Mapping <select id="wy" onchange="reset()"><option value="1">Direct</option><option value="2" selected>2-way</option><option value="4">4-way</option><option value="8">Fully assoc.</option></select></label>
+<label>Replacement <select id="pl"><option>LRU</option><option>FIFO</option></select></label>
+</div>
+<div class="row" style="margin-top:8px"><span class="lg">Auto run:</span>
+<button onclick="run('seq')">Sequential</button><button onclick="run('loop')">Loop (locality)</button><button onclick="run('rand')">Random</button><button onclick="run('thr')">Thrashing</button><button onclick="reset()">Reset</button></div></div>
+
+<div class="card st" id="st"></div>
+
+<div class="cols">
+<div class="card"><h2>Cache — 8 lines</h2><div class="sc"><table id="ca"></table></div><div class="lg" style="margin-top:6px">V=valid, D=dirty. Green = hit, blue = just loaded. Latency 1 cycle.</div></div>
+<div class="card"><h2>RAM — 16 frames</h2><div class="g" id="ra"></div><div class="lg" style="margin-top:6px">Latency 100 cycles. Orange outline = dirty.</div></div>
+<div class="card"><h2>Disk — 64 blocks</h2><div class="g" id="dk"></div><div class="lg" style="margin-top:6px">Latency 100,000 cycles. Green = block currently in RAM.</div></div>
+</div>
+<div class="card"><h2>Access log</h2><div id="log"></div></div>
+
+<script>
+const CL=8,FR=16,$=id=>document.getElementById(id);
+let S,timer;
+function reset(){clearInterval(timer);S={clk:0,cache:Array.from({length:CL},()=>({v:0,b:-1,d:0,t:0,f:0})),ram:Array.from({length:FR},()=>({v:0,b:-1,d:0,t:0,f:0})),st:{n:0,ch:0,rh:0,pf:0,time:0,wb:0},hl:{c:-1,r:-1,b:-1,hit:0}};$('log').innerHTML='';render()}
+function pick(a,ix,pol){const inv=ix.find(i=>!a[i].v);if(inv!==undefined)return inv;const k=pol==='LRU'?'t':'f';return ix.reduce((m,i)=>a[i][k]<a[m][k]?i:m,ix[0])}
+function access(addr,w){
+ const b=addr>>2,ways=+$('wy').value,pol=$('pl').value,sets=CL/ways,s=b%sets;
+ const ci=[...Array(ways)].map((_,i)=>s*ways+i);
+ S.clk++;S.st.n++;let t=1,m=[`${w?'WRITE':'READ'} addr ${addr} → block ${b} → cache set ${s}`],hit=0,rr=-1;
+ let c=ci.find(i=>S.cache[i].v&&S.cache[i].b===b);
+ if(c!==undefined){S.st.ch++;hit=1;m.push('✅ Cache HIT')}
+ else{
+  m.push('❌ Cache MISS → checking RAM');t+=100;
+  rr=S.ram.findIndex(x=>x.v&&x.b===b);
+  if(rr>=0){S.st.rh++;m.push(`📗 RAM HIT (frame ${rr})`)}
+  else{
+   S.st.pf++;t+=100000;rr=pick(S.ram,[...Array(FR).keys()],pol);const o=S.ram[rr];
+   if(o.v){
+    S.cache.forEach(x=>{if(x.v&&x.b===o.b){if(x.d)o.d=1;x.v=0;x.d=0}});
+    m.push(`💥 PAGE FAULT: evict block ${o.b} from frame ${rr}`+(o.d?' (dirty → written to disk, +100000)':''));
+    if(o.d){t+=100000;S.st.wb++}
+   }else m.push(`💥 PAGE FAULT: block ${b} loaded from disk into free frame ${rr}`);
+   S.ram[rr]={v:1,b,d:0,t:S.clk,f:S.clk};
+  }
+  S.ram[rr].t=S.clk;
+  c=pick(S.cache,ci,pol);const o=S.cache[c];
+  if(o.v){const x=S.ram.find(r=>r.v&&r.b===o.b);if(o.d&&x){x.d=1;t+=100}m.push(`Cache evict block ${o.b}`+(o.d?' (dirty → RAM, +100)':''))}
+  S.cache[c]={v:1,b,d:0,t:S.clk,f:S.clk};m.push(`Block ${b} loaded into cache line ${c}`);
+ }
+ S.cache[c].t=S.clk;if(w)S.cache[c].d=1;
+ S.st.time+=t;m.push(`⏱ ${t.toLocaleString()} cycles`);
+ S.hl={c,r:rr,b,hit};
+ const d=document.createElement('div');d.innerHTML=m.join('<br>');$('log').prepend(d);render();
+}
+function doAcc(w){const a=parseInt($('ad').value);if(isNaN(a)||a<0||a>255){alert('Address must be between 0 and 255');return}access(a,w)}
+function run(p){reset();let seq=[];
+ if(p==='seq')for(let i=0;i<48;i++)seq.push(i*2);
+ if(p==='loop')for(let k=0;k<4;k++)for(let i=0;i<16;i++)seq.push(i);
+ if(p==='rand')for(let i=0;i<30;i++)seq.push(Math.floor(Math.random()*256));
+ if(p==='thr')for(let k=0;k<6;k++)for(let i=0;i<5;i++)seq.push(i*32);
+ let i=0;timer=setInterval(()=>{if(i>=seq.length){clearInterval(timer);return}$('ad').value=seq[i];access(seq[i],Math.random()<.25?1:0);i++},220)}
+function render(){
+ const s=S.st,pc=(x,y)=>y?(100*x/y).toFixed(1)+'%':'–';
+ $('st').innerHTML=[['Accesses',s.n],['Cache hit rate',pc(s.ch,s.n)],['RAM hits',s.rh],['Page faults',s.pf],['Disk write-backs',s.wb],['Avg access time (AMAT)',s.n?Math.round(s.time/s.n).toLocaleString()+' cyc':'–']].map(x=>`<div><b>${x[1]}</b><span>${x[0]}</span></div>`).join('');
+ const ways=+$('wy').value;
+ $('ca').innerHTML='<tr><th>Line</th><th>Set</th><th>V</th><th>D</th><th>Block</th></tr>'+S.cache.map((x,i)=>`<tr class="${S.hl.c===i?(S.hl.hit?'hit':'fl'):''}"><td>${i}</td><td>${Math.floor(i/ways)}</td><td>${x.v}</td><td>${x.d}</td><td>${x.v?x.b:'–'}</td></tr>`).join('');
+ $('ra').innerHTML=S.ram.map((x,i)=>`<div class="${x.v?'u':''} ${x.d?'dd':''} ${S.hl.r===i&&!S.hl.hit?'fl':''}" title="Frame ${i}">${x.v?'B'+x.b:'·'}</div>`).join('');
+ const inR=new Set(S.ram.filter(x=>x.v).map(x=>x.b));
+ $('dk').innerHTML=[...Array(64).keys()].map(i=>`<div class="${inR.has(i)?'u':''} ${S.hl.b===i?'fl':''}">${i}</div>`).join('');
+}
+reset();
+</script></body></html>
